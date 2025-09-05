@@ -1,0 +1,15 @@
+Flask
+pyttsx3
+openai
+SQLAlchemy
+PyMySQL
+#fcntl
+fastapi
+uvicorn[standard]
+sqlalchemy
+pymysql
+pyttsx3
+whisper
+openai
+aiofiles
+python-multipart
