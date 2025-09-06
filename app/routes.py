@@ -19,9 +19,10 @@ def register_routes(app):
     def stt_route():
         data = request.get_json()
         chunks = data.get("chunks")
-        api_key = request.headers.get("X-OpenAI-API-Key")
-        if not chunks: return jsonify({"error":"No chunks"}),400
-        text = transcribe_audio(chunks, api_key)
+        model = data.get("model")
+        api_key = request.headers.get("X-API-Key")
+        if not chunks and model != "whisper": return jsonify({"error":"No chunks"}),400
+        text = transcribe_audio(chunks, model,api_key)
         return jsonify({"text": text})
 
     @app.route("/llm/stream", methods=["POST"])
@@ -29,7 +30,7 @@ def register_routes(app):
         data = request.get_json()
         prompt = data.get("prompt")
         session_id = data.get("session_id")
-        model = data.get("model", "phi3")
+        model = data.get("model", "phi3:3.8b")
         api_key = request.headers.get("X-OpenAI-API-Key")
 
         if not session_id:

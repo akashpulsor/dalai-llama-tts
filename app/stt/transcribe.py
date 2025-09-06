@@ -4,20 +4,26 @@ import os
 import uuid
 import base64
 import subprocess
-import openai
 from ..config import STT_DEFAULT_MODEL, DEFAULT_OPENAI_API_KEY
-from faster_whisper import WhisperModel
+
+# Optional imports
 try:
-    import whisper
+    import openai
 except ImportError:
-    whisper = None
-    print("[STT] whisper module not installed. Streaming partial transcription will not work.")
+    openai = None
+
+try:
+    from faster_whisper import WhisperModel
+    FASTER_WHISPER_AVAILABLE = True
+except ImportError:
+    FASTER_WHISPER_AVAILABLE = False
+
+# Load Whisper model once if available
+whisper_model = WhisperModel("small", device="cpu") if FASTER_WHISPER_AVAILABLE else None
 
 
 def mulaw_chunks_to_pcm16(chunks: list) -> bytes:
-    """
-    Converts a list of base64 µ-law chunks to 16kHz PCM WAV bytes.
-    """
+    """Converts µ-law base64 chunks to PCM16 WAV bytes (16kHz)."""
     raw_mulaw = b"".join([base64.b64decode(c) for c in chunks])
     temp_mulaw = f"temp_{uuid.uuid4().hex}.mulaw"
     temp_pcm = f"temp_{uuid.uuid4().hex}.wav"
@@ -26,23 +32,8 @@ def mulaw_chunks_to_pcm16(chunks: list) -> bytes:
         f.write(raw_mulaw)
 
     subprocess.run(
-        [
-            "ffmpeg",
-            "-y",
-            "-f",
-            "mulaw",
-            "-ar",
-            "8000",
-            "-ac",
-            "1",
-            "-i",
-            temp_mulaw,
-            "-ar",
-            "16000",
-            "-ac",
-            "1",
-            temp_pcm,
-        ],
+        ["ffmpeg", "-y", "-f", "mulaw", "-ar", "8000", "-ac", "1",
+         "-i", temp_mulaw, "-ar", "16000", "-ac", "1", temp_pcm],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
@@ -55,51 +46,68 @@ def mulaw_chunks_to_pcm16(chunks: list) -> bytes:
     return pcm_bytes
 
 
-def transcribe_audio(chunks: list, api_key: str = DEFAULT_OPENAI_API_KEY) -> str:
+def transcribe_audio(chunks: list, model_type: str = "openai", api_key: str = None) -> str:
     """
-    Transcribe full audio chunks using OpenAI Whisper API.
+    Transcribe full audio chunks.
+    model_type: "openai" or "whisper"
     """
-    pcm_bytes = mulaw_chunks_to_pcm16(chunks)
-    audio_file = io.BytesIO(pcm_bytes)
-    audio_file.name = "audio.wav"
+    api_key = api_key or DEFAULT_OPENAI_API_KEY
 
-    openai.api_key = api_key
-    try:
-        response = openai.audio.transcriptions.create(
-            model=STT_DEFAULT_MODEL,
-            file=audio_file
-        )
-        return response.text
-    except Exception as e:
-        raise RuntimeError(f"[STT] OpenAI transcription failed: {e}")
+    if model_type.lower() == "openai":
+        if not openai:
+            raise RuntimeError("[STT] openai package not installed")
+        pcm_bytes = mulaw_chunks_to_pcm16(chunks)
+        audio_file = io.BytesIO(pcm_bytes)
+        audio_file.name = "audio.wav"
+        openai.api_key = api_key
+        try:
+            response = openai.audio.transcriptions.create(model=STT_DEFAULT_MODEL, file=audio_file)
+            return response.text
+        except Exception as e:
+            raise RuntimeError(f"[STT] OpenAI transcription failed: {e}")
+
+    elif model_type.lower() == "whisper":
+        if not FASTER_WHISPER_AVAILABLE or not whisper_model:
+            raise RuntimeError("[STT] faster-whisper not installed. Run: pip install faster-whisper")
+        pcm_bytes = mulaw_chunks_to_pcm16(chunks)
+        temp_file = f"temp_{uuid.uuid4().hex}.wav"
+        try:
+            with open(temp_file, "wb") as f:
+                f.write(pcm_bytes)
+            segments, _ = whisper_model.transcribe(temp_file, language="en")
+            return "".join([seg.text for seg in segments])
+        finally:
+            if os.path.exists(temp_file):
+                os.remove(temp_file)
+
+    else:
+        raise ValueError("[STT] Invalid model_type. Choose 'openai' or 'whisper'")
 
 
-# --- Whisper partial streaming (CPU-friendly) ---
-if whisper:
-    whisper_model = WhisperModel("small", device="cpu")  # CPU-friendly small model
-
+# --- Whisper partial streaming ---
+if FASTER_WHISPER_AVAILABLE and whisper_model:
     async def transcribe_stream_partial(audio_buffer: bytes, interval: float = 0.5):
         """
-        Async generator to yield partial transcription text from a PCM audio buffer.
-        `interval` is in seconds (default 0.5s).
+        Async generator for partial transcription using Whisper.
+        interval: seconds per chunk
         """
-        try:
-            chunk_size = int(16000 * interval)  # 16kHz PCM
-            start = 0
-            while start < len(audio_buffer):
-                end = start + chunk_size
-                partial_bytes = audio_buffer[start:end]
+        chunk_size = int(16000 * interval)  # 16kHz PCM
+        start = 0
+        while start < len(audio_buffer):
+            end = start + chunk_size
+            partial_bytes = audio_buffer[start:end]
+            if not partial_bytes:
+                break
 
-                if not partial_bytes:
-                    break
-
-                audio_file = io.BytesIO(partial_bytes)
-                audio_file.name = "partial.wav"
-
-                result = whisper_model.transcribe(audio_file, language="en", verbose=False)
-                text = result.get("text", "")
-                if text.strip():
-                    yield text.strip()
-                start = end
-        except Exception as e:
-            yield f"[STT] Error in partial transcription: {e}"
+            temp_file = f"temp_partial_{uuid.uuid4().hex}.wav"
+            try:
+                with open(temp_file, "wb") as f:
+                    f.write(partial_bytes)
+                segments, _ = whisper_model.transcribe(temp_file, language="en")
+                text = "".join([seg.text for seg in segments]).strip()
+                if text:
+                    yield text
+            finally:
+                if os.path.exists(temp_file):
+                    os.remove(temp_file)
+            start = end

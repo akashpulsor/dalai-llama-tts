@@ -2,6 +2,7 @@ Flask
 pyttsx3
 openai
 SQLAlchemy
+Flask-SQLAlchemy
 PyMySQL
 #fcntl
 fastapi
@@ -13,3 +14,5 @@ whisper
 openai
 aiofiles
 python-multipart
+faster-whisper
+ollama

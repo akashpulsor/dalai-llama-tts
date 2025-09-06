@@ -1,9 +1,10 @@
 import io, os, uuid, base64, subprocess, pyttsx3
-import platform
-
-if platform.system() != "Windows":
-    import fcntl  # Only import on Linux/macOS
-
+import pyttsx3
+import subprocess
+import uuid
+import base64
+import asyncio
+import os
 
 def synthesize_speech(text: str, model="pyttsx3", save_file: str = None):
     temp_wav = f"tts_{uuid.uuid4().hex}.wav"
